@@ -1,0 +1,200 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Helper functions for enhanced security
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isAdmin() {
+      return isAuthenticated() && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+    
+    function isEmployee() {
+      return isAuthenticated() && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'employee';
+    }
+    
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+    
+    function isValidTimestamp(timestamp) {
+      return timestamp is timestamp;
+    }
+    
+    function isValidData() {
+      return request.resource.data.keys().hasAll(['createdAt', 'updatedAt']) &&
+        isValidTimestamp(request.resource.data.createdAt) &&
+        isValidTimestamp(request.resource.data.updatedAt);
+    }
+    
+    function isValidString(value, maxLength) {
+      return value is string && value.size() <= maxLength && value.size() > 0;
+    }
+    
+    function isValidNumber(value, min, max) {
+      return value is number && value >= min && value <= max;
+    }
+    
+    function isValidEmail(email) {
+      return email is string && email.matches('.*@.*\\..*');
+    }
+    
+    // User documents with strict validation
+    match /users/{userId} {
+      allow read: if isOwner(userId) || isAdmin();
+      allow write: if isOwner(userId) && isValidData() &&
+        isValidString(request.resource.data.name, 100) &&
+        isValidEmail(request.resource.data.email) &&
+        request.resource.data.role in ['admin', 'employee'];
+    }
+    
+    // Products with business validation
+    match /products/{productId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidData() &&
+        isValidString(request.resource.data.name, 100) &&
+        isValidString(request.resource.data.category, 50) &&
+        isValidString(request.resource.data.unit, 20) &&
+        isValidNumber(request.resource.data.pricePerUnit, 0, 100000);
+    }
+    
+    // Customers with contact validation
+    match /customers/{customerId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidData() &&
+        isValidString(request.resource.data.name, 100) &&
+        isValidString(request.resource.data.phone, 20) &&
+        isValidString(request.resource.data.address, 500) &&
+        request.resource.data.creditTerms in ['cash', 'credit_7', 'credit_10', 'credit_15', 'credit_30'] &&
+        isValidNumber(request.resource.data.outstandingAmount, 0, 10000000);
+    }
+    
+    // Employees with comprehensive validation
+    match /employees/{employeeId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidData() &&
+        isValidString(request.resource.data.name, 100) &&
+        isValidString(request.resource.data.employeeId, 20) &&
+        isValidString(request.resource.data.phone, 20) &&
+        isValidString(request.resource.data.address, 500) &&
+        request.resource.data.type in ['regular', 'daily'] &&
+        request.resource.data.isActive is bool;
+    }
+    
+    // Sales with financial validation
+    match /sales/{saleId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidData() &&
+        isValidString(request.resource.data.invoiceNumber, 50) &&
+        isValidNumber(request.resource.data.quantity, 0, 100000) &&
+        isValidNumber(request.resource.data.pricePerUnit, 0, 100000) &&
+        isValidNumber(request.resource.data.totalAmount, 0, 100000000) &&
+        isValidNumber(request.resource.data.paidAmount, 0, request.resource.data.totalAmount) &&
+        request.resource.data.paymentStatus in ['pending', 'partial', 'paid'];
+    }
+    
+    // Expenses with amount validation
+    match /expenses/{expenseId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidData() &&
+        isValidString(request.resource.data.category, 50) &&
+        isValidString(request.resource.data.description, 500) &&
+        isValidNumber(request.resource.data.amount, 0, 10000000) &&
+        request.resource.data.paymentMethod in ['cash', 'bank_transfer', 'cheque'] &&
+        request.resource.data.isLabor is bool;
+    }
+    
+    // Yields with quantity validation
+    match /yields/{yieldId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidData() &&
+        isValidNumber(request.resource.data.quantity, 0, 100000) &&
+        request.resource.data.grade in ['A', 'B', 'C'] &&
+        isValidString(request.resource.data.location, 100);
+      allow update, delete: if isAdmin();
+    }
+    
+    // Dispatches with status validation
+    match /dispatches/{dispatchId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidData() &&
+        isValidNumber(request.resource.data.quantity, 0, 100000) &&
+        request.resource.data.status in ['pending', 'dispatched', 'delivered'];
+    }
+    
+    // Attendance with employee validation
+    match /attendance/{attendanceId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidData() &&
+        request.resource.data.employeeId == request.auth.uid &&
+        request.resource.data.status in ['present', 'absent', 'half_day'] &&
+        isValidNumber(request.resource.data.hoursWorked, 0, 24) &&
+        isValidNumber(request.resource.data.wageEarned, 0, 100000);
+      allow update, delete: if isAdmin();
+    }
+    
+    // Tasks with assignment validation
+    match /tasks/{taskId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin() && isValidData() &&
+        isValidString(request.resource.data.title, 200) &&
+        isValidString(request.resource.data.description, 1000) &&
+        request.resource.data.priority in ['low', 'medium', 'high', 'urgent'] &&
+        request.resource.data.status in ['pending', 'in_progress', 'completed', 'cancelled'];
+      allow update: if isAdmin() || 
+        (isAuthenticated() && 
+         request.auth.uid in resource.data.assignedTo &&
+         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'completedDate', 'actualHours', 'notes']));
+      allow delete: if isAdmin();
+    }
+    
+    // Inventory with stock validation
+    match /inventory/{inventoryId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidData() &&
+        isValidString(request.resource.data.name, 100) &&
+        isValidString(request.resource.data.category, 50) &&
+        isValidNumber(request.resource.data.currentStock, 0, 1000000) &&
+        isValidNumber(request.resource.data.minStockLevel, 0, 1000000) &&
+        isValidNumber(request.resource.data.pricePerUnit, 0, 100000);
+    }
+    
+    // Stock movements with quantity validation
+    match /stock_movements/{movementId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() && isValidData() &&
+        isValidNumber(request.resource.data.quantity, 0, 100000) &&
+        request.resource.data.type in ['in', 'out'] &&
+        isValidString(request.resource.data.reason, 100);
+    }
+    
+    // Audit logs - admin read-only, system write-only
+    match /audit_logs/{logId} {
+      allow read: if isAdmin();
+      allow write: if false; // Only server-side functions can write
+    }
+    
+    // Notifications with user-specific access
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && 
+        (resource.data.userId == request.auth.uid || 
+         resource.data.userId == null || 
+         isAdmin());
+      allow write: if isAdmin();
+    }
+    
+    // Data quality alerts - admin only
+    match /data_anomalies/{anomalyId} {
+      allow read, write: if isAdmin();
+    }
+    
+    // Security events - admin read-only
+    match /security_events/{eventId} {
+      allow read: if isAdmin();
+      allow write: if false; // System-generated only
+    }
+  }
+}
